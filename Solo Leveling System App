@@ -1,0 +1,872 @@
+import React, { useState, useEffect, useRef, useMemo } from 'react';
+import { initializeApp } from 'firebase/app';
+import { getAuth, signInAnonymously, onAuthStateChanged } from 'firebase/auth';
+import { getFirestore, collection, doc, setDoc, getDoc, getDocs, onSnapshot, updateDoc, deleteDoc } from 'firebase/firestore';
+import { 
+  Trophy, User, Camera, Settings, MapPin, Clock, Activity, 
+  ChevronRight, AlertTriangle, ShieldAlert, LogOut, CheckCircle, Target, Image as ImageIcon
+} from 'lucide-react';
+
+// --- FIREBASE SETUP ---
+const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : {};
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db = getFirestore(app);
+const appId = typeof __app_id !== 'undefined' ? __app_id : 'solo-leveling-app';
+
+// --- DATA DICTIONARY ---
+const RANKS = ['E', 'D', 'C', 'B', 'A', 'S'];
+const RANK_MULTIPLIERS = { 'E': 1, 'D': 1.5, 'C': 2.5, 'B': 4, 'A': 6, 'S': 10 };
+
+const EXERCISES = [
+  { id: 'pushups', name: 'Liegestütze', type: 'reps', base: 10, desc: 'Körper gerade halten, bis auf den Boden absenken und wieder hochdrücken.' },
+  { id: 'situps', name: 'Sit-ups', type: 'reps', base: 15, desc: 'Auf den Rücken legen, Knie anwinkeln und den Oberkörper zu den Knien anheben.' },
+  { id: 'running', name: 'Laufen', type: 'distance', base: 1, unit: 'km', desc: 'Laufe die angegebene Strecke. GPS Tracking wird aktiviert.' },
+  { id: 'pullups', name: 'Klimmzüge', type: 'reps', base: 3, desc: 'An eine Stange hängen und den Körper hochziehen, bis das Kinn über der Stange ist.' },
+  { id: 'gym', name: 'Gym-Training', type: 'time', base: 15, unit: 'min', desc: 'Freies Training im Fitnessstudio für die angegebene Zeit.' },
+  { id: 'cycling', name: 'Fahrradfahren', type: 'distance', base: 3, unit: 'km', desc: 'Fahre die angegebene Strecke mit dem Fahrrad. GPS Tracking aktiv.' },
+  { id: 'planks', name: 'Planks', type: 'time', base: 30, unit: 'sek', desc: 'Unterarmstütz. Körper in einer geraden Linie wie ein Brett halten.' },
+  { id: 'swimming', name: 'Schwimmen', type: 'distance', base: 100, unit: 'm', minRank: 'B', desc: 'Schwimme die Distanz. (Nur für höhere Ränge)' },
+  { id: 'squats', name: 'Kniebeugen', type: 'reps', base: 20, desc: 'Rücken gerade, Knie beugen bis die Oberschenkel parallel zum Boden sind.' },
+  { id: 'burpees', name: 'Burpees', type: 'reps', base: 5, desc: 'Kombination aus Kniebeuge, Liegestütz und Strecksprung.' },
+  { id: 'jumprope', name: 'Seilspringen', type: 'time', base: 60, unit: 'sek', desc: 'Springseil springen in moderatem bis schnellem Tempo.' },
+  { id: 'lunges', name: 'Ausfallschritte', type: 'reps', base: 20, desc: 'Ein Bein nach vorne setzen und das hintere Knie fast bis zum Boden absenken.' },
+  { id: 'dips', name: 'Dips', type: 'reps', base: 10, desc: 'An Barren oder einer Stuhlkante abstützen und den Körper absenken.' },
+  { id: 'mountainclimbers', name: 'Bergsteiger', type: 'time', base: 30, unit: 'sek', desc: 'In der Liegestützposition abwechselnd die Knie zur Brust ziehen.' },
+  { id: 'wallsit', name: 'Wand-sitzen', type: 'time', base: 45, unit: 'sek', desc: 'Mit dem Rücken flach an die Wand in eine 90-Grad-Sitzposition gehen.' },
+  { id: 'jumpingjacks', name: 'Hampelmann', type: 'reps', base: 30, desc: 'Aus dem Stand in die Grätsche springen und Arme über dem Kopf zusammenführen.' },
+  { id: 'shadowboxing', name: 'Schattenboxen', type: 'time', base: 120, unit: 'sek', desc: 'Schläge in die Luft ausführen, Beinarbeit und Ausweichen integrieren.' },
+  { id: 'stairs', name: 'Treppenlaufen', type: 'time', base: 120, unit: 'sek', desc: 'Treppen zügig hinauf und hinab laufen.' },
+  { id: 'crunches', name: 'Crunches', type: 'reps', base: 20, desc: 'Wie Sit-ups, aber nur die Schultern vom Boden abheben, unterer Rücken bleibt liegen.' },
+  { id: 'legraises', name: 'Beinheben', type: 'reps', base: 15, desc: 'Auf dem Rücken liegend die gestreckten Beine langsam anheben und absenken.' },
+  { id: 'stretching', name: 'Dehnen/Yoga', type: 'time', base: 300, unit: 'sek', desc: 'Den gesamten Körper ausgiebig dehnen.' },
+  { id: 'sprinting', name: 'Sprinten', type: 'distance', base: 100, unit: 'm', desc: 'Maximale Geschwindigkeit für die vorgegebene Distanz.' },
+  { id: 'boxjumps', name: 'Box Jumps', type: 'reps', base: 10, desc: 'Beidbeinig auf eine Kiste oder Erhöhung springen.' },
+  { id: 'rowing', name: 'Rudern', type: 'time', base: 300, unit: 'sek', desc: 'Auf einem Rudergerät trainieren.' },
+  { id: 'superman', name: 'Superman', type: 'time', base: 30, unit: 'sek', desc: 'Auf dem Bauch liegen, Arme und Beine gleichzeitig anheben und halten.' }
+];
+
+// --- UTILS ---
+const getDailySeed = () => {
+  const now = new Date();
+  // Reset at 8:00 AM local time
+  const offsetTime = now.getTime() - (8 * 60 * 60 * 1000); 
+  const adjustedDate = new Date(offsetTime);
+  return `${adjustedDate.getFullYear()}-${adjustedDate.getMonth()}-${adjustedDate.getDate()}`;
+};
+
+const seededRandom = (seedStr) => {
+  let hash = 0;
+  for (let i = 0; i < seedStr.length; i++) {
+    hash = Math.imul(31, hash) + seedStr.charCodeAt(i) | 0;
+  }
+  return () => {
+    hash = Math.imul(741103597, hash) + 1;
+    let t = Math.imul(hash ^ (hash >>> 15), 1159074127);
+    return ((t ^ (t >>> 13)) >>> 0) / 4294967296;
+  };
+};
+
+const generateTasks = (rank, seedStr) => {
+  const rand = seededRandom(seedStr);
+  let available = EXERCISES.filter(ex => {
+    if (!ex.minRank) return true;
+    return RANKS.indexOf(rank) >= RANKS.indexOf(ex.minRank);
+  });
+  
+  // Shuffle available
+  for (let i = available.length - 1; i > 0; i--) {
+    const j = Math.floor(rand() * (i + 1));
+    [available[i], available[j]] = [available[j], available[i]];
+  }
+
+  const multiplier = RANK_MULTIPLIERS[rank];
+  
+  return available.slice(0, 3).map(ex => ({
+    ...ex,
+    target: Math.ceil(ex.base * multiplier),
+    progress: 0,
+    completed: false
+  }));
+};
+
+// --- COMPONENTS ---
+
+const SystemWindow = ({ title, children, type = 'info', onClose }) => {
+  const colors = {
+    info: 'border-blue-500 shadow-[0_0_15px_rgba(0,119,255,0.4)] text-blue-100',
+    warning: 'border-orange-500 shadow-[0_0_15px_rgba(255,165,0,0.4)] text-orange-100',
+    danger: 'border-red-600 shadow-[0_0_15px_rgba(220,38,38,0.6)] text-red-100',
+    success: 'border-green-500 shadow-[0_0_15px_rgba(34,197,94,0.4)] text-green-100'
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 animate-in fade-in duration-200">
+      <div className={`w-full max-w-md bg-[#0a0f1c] border-2 ${colors[type]} rounded-sm p-6 relative`}>
+        {onClose && (
+          <button onClick={onClose} className="absolute top-2 right-2 text-gray-400 hover:text-white">
+             X 
+          </button>
+        )}
+        <div className="text-xs uppercase tracking-widest text-blue-400 mb-2">[ SYSTEM-BENACHRICHTIGUNG ]</div>
+        <h2 className="text-xl font-bold mb-4 uppercase tracking-wider">{title}</h2>
+        <div className="space-y-4">
+          {children}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export default function App() {
+  const [user, setUser] = useState(null);
+  const [profile, setProfile] = useState(null);
+  const [view, setView] = useState('auth'); // auth, dash, task, gallery, scoreboard, admin
+  const [sysMsg, setSysMsg] = useState(null);
+  
+  // Data States
+  const [todaySets, setTodaySets] = useState({ set1: null, set2: null, set1Done: false, set2Done: false });
+  const [activeTask, setActiveTask] = useState(null);
+  const [activeSetType, setActiveSetType] = useState(null);
+  
+  // Auth Initialization
+  useEffect(() => {
+    const initAuth = async () => {
+      try {
+        if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+          await signInAnonymously(auth); // Canvas env requirement fallback if custom fails or isn't set right
+        } else {
+          await signInAnonymously(auth);
+        }
+      } catch (e) {
+        console.error("Auth Error", e);
+      }
+    };
+    initAuth();
+
+    const unsubscribe = onAuthStateChanged(auth, async (u) => {
+      setUser(u);
+      if (u) {
+        loadProfile(u.uid);
+      }
+    });
+    return () => unsubscribe();
+  }, []);
+
+  const loadProfile = async (uid) => {
+    const docRef = doc(db, 'artifacts', appId, 'users', uid, 'profile');
+    const snap = await getDoc(docRef);
+    if (snap.exists()) {
+      const data = snap.data();
+      setProfile(data);
+      checkDailyReset(data, uid);
+      setView('dash');
+    } else {
+      setView('auth');
+    }
+  };
+
+  const checkDailyReset = async (data, uid) => {
+    const today = getDailySeed();
+    let updates = {};
+    let needsUpdate = false;
+
+    if (data.lastLoginDate !== today) {
+      // It's a new day! Reset daily progress
+      updates.lastLoginDate = today;
+      updates.set1DoneToday = false;
+      updates.set2DoneToday = false;
+      needsUpdate = true;
+      showSystemMsg('TÄGLICHE QUESTS', 'Die Quests haben sich erneuert. Erhebe dich, Player.', 'info');
+    }
+
+    if (needsUpdate) {
+      await updateDoc(doc(db, 'artifacts', appId, 'users', uid, 'profile'), updates);
+      setProfile(prev => ({ ...prev, ...updates }));
+    }
+
+    // Generate tasks for today based on current rank
+    const currentRank = data.rank || 'E';
+    const nextRankIndex = Math.min(RANKS.length - 1, RANKS.indexOf(currentRank) + 1);
+    const nextRank = RANKS[nextRankIndex];
+
+    const s1 = generateTasks(currentRank, `${uid}-${today}-set1`);
+    const s2 = generateTasks(nextRank, `${uid}-${today}-set2`);
+    
+    setTodaySets({ 
+      set1: s1, 
+      set2: s2, 
+      set1Done: updates.set1DoneToday ?? data.set1DoneToday, 
+      set2Done: updates.set2DoneToday ?? data.set2DoneToday 
+    });
+  };
+
+  const showSystemMsg = (title, msg, type = 'info') => {
+    setSysMsg({ title, msg, type });
+  };
+
+  const handleRankUp = async () => {
+    const p = profile;
+    const currentIdx = RANKS.indexOf(p.rank);
+    if (currentIdx < RANKS.length - 1 && p.set1Count >= 15 && p.set2Count >= 10) {
+      const nextRank = RANKS[currentIdx + 1];
+      showSystemMsg('RANG AUFSTIEG', `Du hast die Anforderungen erfüllt. Dein neuer Rang ist: ${nextRank}. Bitte erstelle ein Beweisfoto in der Galerie!`, 'success');
+      
+      const updates = {
+        rank: nextRank,
+        set1Count: 0,
+        set2Count: 0
+      };
+      
+      await updateDoc(doc(db, 'artifacts', appId, 'users', user.uid, 'profile'), updates);
+      setProfile({ ...p, ...updates });
+      
+      // Update Scoreboard entry if they reach S
+      if (nextRank === 'S') {
+        const sbRef = doc(db, 'artifacts', appId, 'public', 'data', 'scoreboard', user.uid);
+        await setDoc(sbRef, {
+          username: p.username,
+          points: p.sPoints || 0,
+          rank: 'S',
+          uid: user.uid
+        });
+      }
+    }
+  };
+
+  const completeTask = async (taskIdx) => {
+    const isSet1 = activeSetType === 'set1';
+    let currentSet = isSet1 ? [...todaySets.set1] : [...todaySets.set2];
+    currentSet[taskIdx].completed = true;
+    
+    const allDone = currentSet.every(t => t.completed);
+    
+    setTodaySets(prev => ({
+      ...prev,
+      [activeSetType]: currentSet,
+      [`${activeSetType}Done`]: prev[`${activeSetType}Done`] || allDone
+    }));
+
+    if (allDone) {
+      showSystemMsg('SET ABGESCHLOSSEN', 'Quest-Ziele erreicht. Belohnungen werden berechnet.', 'success');
+      
+      const docRef = doc(db, 'artifacts', appId, 'users', user.uid, 'profile');
+      let updates = { [`${activeSetType}DoneToday`]: true };
+      
+      if (profile.rank !== 'S') {
+        updates[`${activeSetType}Count`] = profile[`${activeSetType}Count`] + 1;
+      } else {
+        updates.sPoints = (profile.sPoints || 0) + (isSet1 ? 5 : 10);
+        // Update public scoreboard
+        await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'scoreboard', user.uid), {
+          points: updates.sPoints,
+          username: profile.username
+        });
+        
+        // Generate new infinite tasks for S Rank
+        const newSet = generateTasks('S', `${user.uid}-${Date.now()}-${activeSetType}`);
+        setTodaySets(prev => ({
+          ...prev,
+          [activeSetType]: newSet,
+          [`${activeSetType}Done`]: false
+        }));
+        updates[`${activeSetType}DoneToday`] = false; // Reset for infinite grind
+      }
+
+      await updateDoc(docRef, updates);
+      setProfile(prev => ({ ...prev, ...updates }));
+      handleRankUp();
+    }
+    
+    setActiveTask(null);
+  };
+
+  // --- RENDERERS ---
+
+  if (!user || !profile && view === 'auth') {
+    return <AuthScreen onLogin={(p) => { setProfile(p); checkDailyReset(p, user?.uid); setView('dash'); }} user={user} />;
+  }
+
+  if (view === 'task' && activeTask) {
+    return (
+      <TaskRunner 
+        task={activeTask.task} 
+        onComplete={() => completeTask(activeTask.idx)} 
+        onCancel={() => {setActiveTask(null); setView('dash');}} 
+      />
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-[#050811] text-blue-100 font-sans selection:bg-blue-500/30 pb-20">
+      
+      {/* HEADER */}
+      <header className="p-4 border-b border-blue-900/50 bg-[#0a0f1c] flex justify-between items-center sticky top-0 z-30 shadow-[0_4px_20px_rgba(0,50,150,0.2)]">
+        <div className="flex items-center space-x-2">
+          <div className="w-10 h-10 rounded bg-blue-900/50 border border-blue-500 flex items-center justify-center font-bold text-xl shadow-[0_0_10px_rgba(0,119,255,0.5)]">
+            {profile?.rank}
+          </div>
+          <div>
+            <h1 className="font-bold text-white tracking-wider">{profile?.username || 'PLAYER'}</h1>
+            <p className="text-xs text-blue-400">Status: {profile?.rank === 'S' ? 'Monarch' : 'Aktiv'}</p>
+          </div>
+        </div>
+        
+        <div className="flex space-x-3">
+          {profile?.email === 'Admin@JT.APP' && (
+            <button onClick={() => setView('admin')} className="text-red-400 hover:text-red-300">
+              <ShieldAlert size={24} />
+            </button>
+          )}
+          <button onClick={() => { auth.signOut(); window.location.reload(); }} className="text-blue-500 hover:text-blue-300">
+            <LogOut size={24} />
+          </button>
+        </div>
+      </header>
+
+      {/* MAIN CONTENT */}
+      <main className="p-4 max-w-2xl mx-auto space-y-6">
+        
+        {view === 'dash' && (
+          <Dashboard 
+            profile={profile} 
+            todaySets={todaySets} 
+            onStartTask={(task, idx, type) => { setActiveTask({task, idx}); setActiveSetType(type); setView('task'); }} 
+            showSysMsg={showSystemMsg}
+          />
+        )}
+        {view === 'gallery' && <Gallery profile={profile} showSysMsg={showSystemMsg} />}
+        {view === 'scoreboard' && <Scoreboard profile={profile} />}
+        {view === 'admin' && <AdminPanel profile={profile} user={user} showSysMsg={showSystemMsg} onUpdateProfile={setProfile} />}
+
+      </main>
+
+      {/* BOTTOM NAV */}
+      <nav className="fixed bottom-0 w-full bg-[#0a0f1c] border-t border-blue-900/50 flex justify-around p-3 z-30 pb-safe">
+        <NavBtn icon={<Activity />} label="Quests" active={view === 'dash'} onClick={() => setView('dash')} />
+        <NavBtn icon={<Camera />} label="Galerie" active={view === 'gallery'} onClick={() => setView('gallery')} />
+        <NavBtn icon={<Trophy />} label="Ranking" active={view === 'scoreboard'} onClick={() => setView('scoreboard')} />
+      </nav>
+
+      {/* SYSTEM MESSAGES */}
+      {sysMsg && (
+        <SystemWindow title={sysMsg.title} type={sysMsg.type} onClose={() => setSysMsg(null)}>
+          <p className="whitespace-pre-line">{sysMsg.msg}</p>
+          <button onClick={() => setSysMsg(null)} className="w-full mt-4 bg-blue-600/20 border border-blue-500 hover:bg-blue-600/40 text-white font-bold py-2 rounded transition-colors uppercase tracking-widest">
+            Bestätigen
+          </button>
+        </SystemWindow>
+      )}
+
+    </div>
+  );
+}
+
+// --- SUB-COMPONENTS ---
+
+function AuthScreen({ onLogin, user }) {
+  const [isLogin, setIsLogin] = useState(true);
+  const [form, setForm] = useState({ username: '', email: '', pass: '', age: '', weight: '', gender: '', height: '' });
+  const [err, setErr] = useState('');
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    if (!user) return setErr("Systemfehler: Nicht authentifiziert.");
+    
+    if (!isLogin && parseInt(form.age) < 15) {
+      return setErr("Zugriff verweigert. Spieler muss mindestens 15 Jahre alt sein.");
+    }
+
+    try {
+      if (isLogin) {
+        // Mock Login: Find user by email in our simulated profiles
+        const usersRef = collection(db, 'artifacts', appId, 'users');
+        // Because we cannot query easily without index errors, we'll assume the currently anonymous logged in UID holds the profile.
+        // In a real app, email/pass auth handles this. Here we link the canvas session.
+        const docRef = doc(db, 'artifacts', appId, 'users', user.uid, 'profile');
+        const snap = await getDoc(docRef);
+        if(snap.exists() && snap.data().email === form.email) {
+            onLogin(snap.data());
+        } else {
+            setErr("Anmeldedaten nicht gefunden oder an dieses Gerät gebunden. Bitte neu registrieren (Canvas-Limitierung).");
+        }
+      } else {
+        // Register
+        const newProfile = {
+          username: form.username,
+          email: form.email,
+          age: parseInt(form.age),
+          weight: form.weight,
+          height: form.height,
+          gender: form.gender,
+          rank: 'E',
+          set1Count: 0,
+          set2Count: 0,
+          sPoints: 0,
+          createdAt: new Date().toISOString(),
+          lastLoginDate: ''
+        };
+        await setDoc(doc(db, 'artifacts', appId, 'users', user.uid, 'profile'), newProfile);
+        onLogin(newProfile);
+      }
+    } catch (error) {
+      setErr(error.message);
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-[#050811] text-blue-100 flex items-center justify-center p-4">
+      <div className="w-full max-w-md bg-[#0a0f1c] border border-blue-800 rounded-sm p-6 shadow-[0_0_20px_rgba(0,119,255,0.2)]">
+        <h1 className="text-3xl font-bold text-center text-blue-400 mb-8 uppercase tracking-widest text-glow">System Login</h1>
+        
+        {err && <div className="bg-red-900/50 border border-red-500 text-red-200 p-3 rounded mb-4 text-sm">{err}</div>}
+
+        <form onSubmit={handleSubmit} className="space-y-4">
+          <input className="sys-input" placeholder="E-Mail" type="email" required value={form.email} onChange={e=>setForm({...form, email: e.target.value})} />
+          <input className="sys-input" placeholder="Passwort" type="password" required value={form.pass} onChange={e=>setForm({...form, pass: e.target.value})} />
+          
+          {!isLogin && (
+            <div className="space-y-4 animate-in fade-in slide-in-from-top-4">
+              <input className="sys-input" placeholder="Username" required value={form.username} onChange={e=>setForm({...form, username: e.target.value})} />
+              <input className="sys-input" placeholder="Alter (Min. 15)" type="number" required min="15" value={form.age} onChange={e=>setForm({...form, age: e.target.value})} />
+              <div className="grid grid-cols-2 gap-4">
+                <input className="sys-input" placeholder="Größe (cm) opt." type="number" value={form.height} onChange={e=>setForm({...form, height: e.target.value})} />
+                <input className="sys-input" placeholder="Gewicht (kg) opt." type="number" value={form.weight} onChange={e=>setForm({...form, weight: e.target.value})} />
+              </div>
+            </div>
+          )}
+
+          <button type="submit" className="w-full bg-blue-600 hover:bg-blue-500 text-white font-bold py-3 rounded uppercase tracking-wider transition-all mt-6 shadow-[0_0_10px_rgba(0,119,255,0.5)]">
+            {isLogin ? 'Authentifizieren' : 'Erwachen'}
+          </button>
+        </form>
+
+        <button onClick={() => setIsLogin(!isLogin)} className="w-full text-center text-sm text-blue-500 mt-6 hover:text-blue-300">
+          {isLogin ? 'Neuer Spieler? Hier registrieren.' : 'Bereits erwacht? Hier einloggen.'}
+        </button>
+      </div>
+
+      <style dangerouslySetInnerHTML={{__html: `
+        .sys-input {
+          width: 100%; padding: 0.75rem; background: rgba(10, 15, 28, 0.8); border: 1px solid rgba(0, 119, 255, 0.3); color: white; outline: none; border-radius: 2px;
+        }
+        .sys-input:focus { border-color: #0077ff; box-shadow: 0 0 8px rgba(0, 119, 255, 0.5); }
+        .text-glow { text-shadow: 0 0 10px rgba(0,119,255,0.8); }
+      `}} />
+    </div>
+  );
+}
+
+function Dashboard({ profile, todaySets, onStartTask, showSysMsg }) {
+  const isS = profile.rank === 'S';
+
+  const TaskCard = ({ task, idx, type, isLocked }) => (
+    <div className={`p-4 border ${task.completed ? 'border-green-500/50 bg-green-900/10' : isLocked ? 'border-gray-700 bg-gray-900/50 opacity-50' : 'border-blue-800 bg-[#0a0f1c] hover:border-blue-500'} rounded-sm transition-all mb-3`}>
+      <div className="flex justify-between items-center">
+        <div>
+          <h3 className="font-bold text-lg flex items-center gap-2">
+            {task.name} 
+            <span onClick={() => showSysMsg('Info: ' + task.name, task.desc)} className="text-xs text-blue-400 cursor-pointer border border-blue-400 rounded-full w-5 h-5 flex items-center justify-center font-serif italic hover:bg-blue-900">i</span>
+          </h3>
+          <p className="text-blue-300">{task.target} {task.unit || 'Wdh.'}</p>
+        </div>
+        {task.completed ? (
+          <CheckCircle className="text-green-500" />
+        ) : isLocked ? (
+          <div className="text-xs text-gray-500 uppercase tracking-widest flex items-center"><Clock size={14} className="mr-1"/> Gesperrt</div>
+        ) : (
+          <button onClick={() => onStartTask(task, idx, type)} className="bg-blue-600/30 text-blue-200 border border-blue-500 px-4 py-2 rounded hover:bg-blue-500 hover:text-white transition-colors uppercase text-sm font-bold tracking-wider">
+            Start
+          </button>
+        )}
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="space-y-8 animate-in fade-in">
+      
+      {/* STATUS PANEL */}
+      <div className="bg-[#0a0f1c] border border-blue-500/50 p-4 rounded-sm shadow-[0_0_15px_rgba(0,119,255,0.1)] relative overflow-hidden">
+        <div className="absolute top-0 right-0 w-32 h-32 bg-blue-600/10 rounded-full blur-3xl"></div>
+        <h2 className="text-blue-400 uppercase tracking-widest text-xs mb-4">Player Status</h2>
+        
+        <div className="grid grid-cols-2 gap-4">
+          <div>
+            <div className="text-sm text-gray-400">Aktueller Rang</div>
+            <div className="text-3xl font-bold text-white drop-shadow-[0_0_8px_rgba(0,119,255,0.8)]">{profile.rank}</div>
+          </div>
+          {isS ? (
+             <div>
+               <div className="text-sm text-gray-400">S-Rang Punkte</div>
+               <div className="text-3xl font-bold text-yellow-400">{profile.sPoints}</div>
+             </div>
+          ) : (
+            <div className="space-y-2">
+              <div>
+                <div className="text-xs text-gray-400 flex justify-between"><span>Set 1 (Rang {profile.rank})</span> <span>{profile.set1Count}/15</span></div>
+                <div className="h-1.5 w-full bg-gray-800 rounded-full overflow-hidden">
+                  <div className="h-full bg-blue-500" style={{width: `${Math.min(100, (profile.set1Count/15)*100)}%`}}></div>
+                </div>
+              </div>
+              <div>
+                <div className="text-xs text-gray-400 flex justify-between"><span>Set 2 (Schwer)</span> <span>{profile.set2Count}/10</span></div>
+                <div className="h-1.5 w-full bg-gray-800 rounded-full overflow-hidden">
+                  <div className="h-full bg-red-500" style={{width: `${Math.min(100, (profile.set2Count/10)*100)}%`}}></div>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* QUESTS PANEL */}
+      <div>
+        <h2 className="text-xl font-bold mb-4 uppercase tracking-wider text-glow flex items-center">
+          <Target className="mr-2 text-blue-500"/> Tägliche Quests
+        </h2>
+        
+        <div className="mb-6">
+          <h3 className="text-sm text-blue-400 uppercase tracking-widest mb-2 border-b border-blue-900 pb-1">Set 1 - Standard</h3>
+          {todaySets.set1?.map((task, i) => (
+            <TaskCard key={'s1'+i} task={task} idx={i} type="set1" isLocked={todaySets.set1Done && !isS} />
+          ))}
+        </div>
+
+        <div>
+          <h3 className="text-sm text-red-400 uppercase tracking-widest mb-2 border-b border-red-900 pb-1">Set 2 - Herausforderung</h3>
+          {todaySets.set2?.map((task, i) => (
+            <TaskCard key={'s2'+i} task={task} idx={i} type="set2" isLocked={(todaySets.set2Done && !isS) || (!todaySets.set1Done && !isS)} />
+          ))}
+          {!todaySets.set1Done && !isS && (
+            <p className="text-xs text-gray-500 mt-2 text-center">Set 1 muss abgeschlossen sein, um Set 2 freizuschalten.</p>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function TaskRunner({ task, onComplete, onCancel }) {
+  const [progress, setProgress] = useState(0);
+  const [isActive, setIsActive] = useState(false);
+  const [geoError, setGeoError] = useState('');
+  const watchId = useRef(null);
+  const timerRef = useRef(null);
+  const lastPos = useRef(null);
+
+  // Helper for Haversine distance
+  const calcDistance = (lat1, lon1, lat2, lon2) => {
+    const R = 6371; // km
+    const dLat = (lat2 - lat1) * Math.PI / 180;
+    const dLon = (lon2 - lon1) * Math.PI / 180;
+    const a = Math.sin(dLat/2) * Math.sin(dLat/2) + Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) * Math.sin(dLon/2) * Math.sin(dLon/2);
+    const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
+    return R * c;
+  };
+
+  useEffect(() => {
+    if (isActive && task.type === 'time') {
+      timerRef.current = setInterval(() => {
+        setProgress(p => {
+          if (p + 1 >= task.target * (task.unit === 'min' ? 60 : 1)) {
+            clearInterval(timerRef.current);
+            return task.target * (task.unit === 'min' ? 60 : 1);
+          }
+          return p + 1;
+        });
+      }, 1000);
+    } else if (isActive && task.type === 'distance') {
+      if ("geolocation" in navigator) {
+        watchId.current = navigator.geolocation.watchPosition((pos) => {
+          if (lastPos.current) {
+            const dist = calcDistance(lastPos.current.lat, lastPos.current.lon, pos.coords.latitude, pos.coords.longitude);
+            if (task.unit === 'm') setProgress(p => p + (dist * 1000));
+            else setProgress(p => p + dist);
+          }
+          lastPos.current = { lat: pos.coords.latitude, lon: pos.coords.longitude };
+        }, (err) => {
+          setGeoError('GPS Fehler. Bitte Berechtigung prüfen.');
+        }, { enableHighAccuracy: true });
+      } else {
+        setGeoError('GPS nicht verfügbar.');
+      }
+    }
+
+    return () => {
+      if (timerRef.current) clearInterval(timerRef.current);
+      if (watchId.current) navigator.geolocation.clearWatch(watchId.current);
+    };
+  }, [isActive, task]);
+
+  const progressPercent = Math.min(100, (progress / (task.type === 'time' && task.unit === 'min' ? task.target * 60 : task.target)) * 100);
+  const isFinished = progressPercent >= 100;
+
+  const displayProgress = () => {
+    if (task.type === 'time') {
+      const totalSec = task.unit === 'min' ? task.target * 60 : task.target;
+      return `${Math.floor(progress/60)}:${('0'+Math.floor(progress%60)).slice(-2)} / ${Math.floor(totalSec/60)}:${('0'+(totalSec%60)).slice(-2)} Min`;
+    }
+    if (task.type === 'distance') {
+      return `${progress.toFixed(2)} / ${task.target} ${task.unit}`;
+    }
+    return `${progress} / ${task.target} Wdh.`;
+  };
+
+  return (
+    <div className="fixed inset-0 bg-[#050811] z-50 p-6 flex flex-col items-center justify-center animate-in zoom-in-95">
+      
+      <div className="w-full max-w-sm bg-[#0a0f1c] border border-blue-500 rounded-lg p-8 shadow-[0_0_30px_rgba(0,119,255,0.3)] relative text-center">
+        <button onClick={onCancel} className="absolute top-4 left-4 text-gray-500 hover:text-white uppercase text-xs tracking-widest">
+          Abbruch
+        </button>
+        
+        <h2 className="text-2xl font-bold text-white mt-4 mb-2">{task.name}</h2>
+        <p className="text-blue-400 mb-8">{task.desc}</p>
+
+        <div className="w-48 h-48 mx-auto rounded-full border-4 border-blue-900 flex items-center justify-center relative overflow-hidden mb-8 shadow-[inset_0_0_20px_rgba(0,119,255,0.2)]">
+          {/* Progress Fill */}
+          <div className="absolute bottom-0 w-full bg-blue-600/30 transition-all duration-500" style={{ height: `${progressPercent}%`}}></div>
+          
+          <div className="z-10 text-3xl font-bold text-white text-glow">
+            {displayProgress()}
+          </div>
+        </div>
+
+        {geoError && <p className="text-red-500 text-sm mb-4">{geoError}</p>}
+
+        {task.type === 'reps' && (
+          <button 
+            onClick={() => setProgress(p => p + 1)} 
+            className="w-full h-32 border-2 border-dashed border-blue-500/50 rounded-xl flex items-center justify-center text-xl text-blue-300 hover:bg-blue-900/20 active:bg-blue-600/50 transition-colors mb-6 uppercase tracking-widest"
+          >
+            Tippen (Wdh +1)
+          </button>
+        )}
+
+        {!isFinished ? (
+          task.type !== 'reps' && (
+            <button 
+              onClick={() => setIsActive(!isActive)}
+              className={`w-full py-4 rounded font-bold uppercase tracking-widest transition-all ${isActive ? 'bg-red-600/80 hover:bg-red-500' : 'bg-blue-600 hover:bg-blue-500 shadow-[0_0_15px_rgba(0,119,255,0.6)]'}`}
+            >
+              {isActive ? 'Pausieren' : 'Starten'}
+            </button>
+          )
+        ) : (
+          <button 
+            onClick={onComplete}
+            className="w-full bg-green-600 hover:bg-green-500 text-white font-bold py-4 rounded uppercase tracking-widest shadow-[0_0_20px_rgba(34,197,94,0.6)] animate-pulse"
+          >
+            Quest Abschließen
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function Gallery({ profile, showSysMsg }) {
+  const [photos, setPhotos] = useState([]);
+  const fileInputRef = useRef(null);
+
+  useEffect(() => {
+    // Load from local storage to avoid firebase quota limits for images
+    const saved = localStorage.getItem(`gallery_${profile.username}`);
+    if (saved) setPhotos(JSON.parse(saved));
+  }, [profile.username]);
+
+  const handleCapture = (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+
+    const reader = new FileReader();
+    reader.onload = (event) => {
+      // Downscale image using canvas to save storage
+      const img = new Image();
+      img.onload = () => {
+        const canvas = document.createElement('canvas');
+        const MAX_WIDTH = 800;
+        const scaleSize = MAX_WIDTH / img.width;
+        canvas.width = MAX_WIDTH;
+        canvas.height = img.height * scaleSize;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.7);
+        const newPhoto = { url: dataUrl, date: new Date().toLocaleDateString(), rank: profile.rank };
+        const newPhotos = [newPhoto, ...photos];
+        setPhotos(newPhotos);
+        localStorage.setItem(`gallery_${profile.username}`, JSON.stringify(newPhotos));
+        showSysMsg('GESPEICHERT', 'Beweisfoto erfolgreich im System gesichert.', 'success');
+      };
+      img.src = event.target.result;
+    };
+    reader.readAsDataURL(file);
+  };
+
+  return (
+    <div className="animate-in fade-in">
+      <div className="flex justify-between items-center mb-6">
+        <h2 className="text-xl font-bold uppercase tracking-wider text-glow flex items-center">
+          <ImageIcon className="mr-2 text-blue-500"/> Fortschritts-Galerie
+        </h2>
+        <button onClick={() => fileInputRef.current.click()} className="bg-blue-600 hover:bg-blue-500 text-white p-2 rounded-full shadow-[0_0_10px_rgba(0,119,255,0.5)]">
+          <Camera size={20} />
+        </button>
+        <input type="file" accept="image/*" capture="user" ref={fileInputRef} className="hidden" onChange={handleCapture} />
+      </div>
+
+      {photos.length === 0 ? (
+        <div className="text-center p-10 border border-dashed border-gray-700 rounded text-gray-500">
+          Noch keine Bilder vorhanden. Erreiche den nächsten Rang, um ein Foto aufzunehmen.
+        </div>
+      ) : (
+        <div className="grid grid-cols-2 gap-4">
+          {photos.map((p, i) => (
+            <div key={i} className="relative group border border-blue-900 rounded overflow-hidden">
+              <img src={p.url} alt={`Rang ${p.rank}`} className="w-full h-48 object-cover filter grayscale hover:grayscale-0 transition-all duration-300" />
+              <div className="absolute bottom-0 w-full bg-black/70 p-2 text-xs flex justify-between">
+                <span className="text-blue-400 font-bold">Rang {p.rank}</span>
+                <span className="text-gray-400">{p.date}</span>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function Scoreboard({ profile }) {
+  const [board, setBoard] = useState([]);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    const fetchBoard = async () => {
+      try {
+        const querySnapshot = await getDocs(collection(db, 'artifacts', appId, 'public', 'data', 'scoreboard'));
+        let players = [];
+        querySnapshot.forEach((doc) => {
+          players.push({ id: doc.id, ...doc.data() });
+        });
+        
+        // Sort locally to avoid Firebase index requirements
+        players.sort((a, b) => b.points - a.points);
+        setBoard(players.slice(0, 25)); // Top 25
+      } catch (e) {
+        console.error("Scoreboard Error", e);
+      } finally {
+        setLoading(false);
+      }
+    };
+    fetchBoard();
+  }, []);
+
+  return (
+    <div className="animate-in fade-in">
+      <h2 className="text-xl font-bold mb-6 uppercase tracking-wider text-yellow-500 flex items-center text-glow">
+        <Trophy className="mr-2"/> Global S-Rang Leaderboard
+      </h2>
+
+      {loading ? (
+        <div className="text-center text-blue-500 animate-pulse">Lade Daten...</div>
+      ) : (
+        <div className="space-y-2">
+          {board.length === 0 && <p className="text-gray-500 text-center">Noch keine S-Rang Spieler vorhanden.</p>}
+          
+          {board.map((p, i) => (
+            <div key={p.id} className={`flex items-center justify-between p-4 rounded border ${p.username === profile.username ? 'bg-blue-900/30 border-blue-500' : 'bg-[#0a0f1c] border-gray-800'}`}>
+              <div className="flex items-center gap-4">
+                <div className={`font-bold w-6 text-center ${i===0?'text-yellow-400 text-xl':i===1?'text-gray-300':i===2?'text-orange-400':'text-gray-600'}`}>
+                  #{i + 1}
+                </div>
+                <div>
+                  <div className="font-bold text-white">{p.username} {p.username === profile.username && '(Du)'}</div>
+                  <div className="text-xs text-blue-500 uppercase tracking-widest">Rang {p.rank}</div>
+                </div>
+              </div>
+              <div className="text-xl font-mono text-yellow-400 font-bold">{p.points} <span className="text-xs text-yellow-600">SP</span></div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function AdminPanel({ profile, user, showSysMsg, onUpdateProfile }) {
+  if (profile.email !== 'Admin@JT.APP') return <div className="text-red-500 p-8 text-center border border-red-500 bg-red-900/20">ZUGRIFF VERWEIGERT</div>;
+
+  const [targetUser, setTargetUser] = useState('');
+  const [pointsAmount, setPointsAmount] = useState(10);
+  const [selectedRank, setSelectedRank] = useState('S');
+
+  const addSPoints = async () => {
+    try {
+      const newPoints = (profile.sPoints || 0) + parseInt(pointsAmount);
+      await updateDoc(doc(db, 'artifacts', appId, 'users', user.uid, 'profile'), { sPoints: newPoints });
+      await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'scoreboard', user.uid), {
+        username: profile.username, points: newPoints, rank: 'S', uid: user.uid
+      });
+      onUpdateProfile({...profile, sPoints: newPoints});
+      showSysMsg('ADMIN', `Erfolgreich ${pointsAmount} Punkte hinzugefügt.`);
+    } catch(e) { showSysMsg('ERROR', e.message, 'danger'); }
+  };
+
+  const forceRank = async () => {
+    try {
+      await updateDoc(doc(db, 'artifacts', appId, 'users', user.uid, 'profile'), { rank: selectedRank, set1Count:0, set2Count:0 });
+      onUpdateProfile({...profile, rank: selectedRank, set1Count:0, set2Count:0});
+      showSysMsg('ADMIN', `Rang geändert auf ${selectedRank}. (Quests aktualisieren sich beim nächsten Laden)`);
+    } catch(e) { showSysMsg('ERROR', e.message, 'danger'); }
+  };
+
+  const skipCooldown = async () => {
+    try {
+      await updateDoc(doc(db, 'artifacts', appId, 'users', user.uid, 'profile'), { set1DoneToday: false, set2DoneToday: false, lastLoginDate: 'force-reset' });
+      showSysMsg('ADMIN', 'Cooldown entfernt. Bitte App neu laden für neue Quests.');
+    } catch(e) { showSysMsg('ERROR', e.message, 'danger'); }
+  };
+
+  return (
+    <div className="space-y-6 animate-in slide-in-from-bottom-4">
+      <h2 className="text-xl font-bold text-red-500 uppercase tracking-widest border-b border-red-900 pb-2 flex items-center">
+        <Settings className="mr-2"/> System Override (Admin)
+      </h2>
+
+      <div className="bg-gray-900/50 p-4 border border-gray-700 rounded space-y-4">
+        <h3 className="text-sm text-gray-400">Selbst-Manipulation</h3>
+        
+        <div className="flex gap-2">
+          <input type="number" value={pointsAmount} onChange={e=>setPointsAmount(e.target.value)} className="bg-black border border-gray-600 p-2 text-white w-24" />
+          <button onClick={addSPoints} className="bg-blue-600 hover:bg-blue-500 px-4 rounded text-sm font-bold">S-Punkte hinzufügen</button>
+        </div>
+
+        <div className="flex gap-2">
+          <select value={selectedRank} onChange={e=>setSelectedRank(e.target.value)} className="bg-black border border-gray-600 p-2 text-white">
+            {RANKS.map(r => <option key={r} value={r}>Rang {r}</option>)}
+          </select>
+          <button onClick={forceRank} className="bg-purple-600 hover:bg-purple-500 px-4 rounded text-sm font-bold">Rang erzwingen</button>
+        </div>
+
+        <button onClick={skipCooldown} className="w-full bg-red-600/50 hover:bg-red-500 border border-red-500 p-3 rounded font-bold uppercase text-sm">
+          Tägliches Limit Zurücksetzen
+        </button>
+      </div>
+
+      <div className="bg-gray-900/50 p-4 border border-gray-700 rounded text-sm text-gray-400">
+        <p>HINWEIS: Um Aufgaben zu ändern, setze das Limit zurück. Die Quests generieren sich anhand des Datums und des Nutzer-IDs automatisch neu.</p>
+      </div>
+    </div>
+  );
+}
+
+function NavBtn({ icon, label, active, onClick }) {
+  return (
+    <button onClick={onClick} className={`flex flex-col items-center p-2 transition-colors ${active ? 'text-blue-400' : 'text-gray-500 hover:text-blue-300'}`}>
+      <div className={active ? 'drop-shadow-[0_0_8px_rgba(0,119,255,0.8)]' : ''}>{icon}</div>
+      <span className="text-[10px] uppercase tracking-widest mt-1">{label}</span>
+    </button>
+  );
+}
